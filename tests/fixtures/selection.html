@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Selection Extraction Fixture</title>
+  </head>
+  <body>
+    <article>
+      <p id="before">Unselected introductory sentence before the user highlight.</p>
+
+      <h2 id="sel-heading">Highlighted Section Heading</h2>
+
+      <p id="sel-para-1">
+        First selected paragraph with <strong>emphasized words</strong>,
+        safe term <code>HTTP</code>, noisy syntax <code>x = compute(a, b);</code>,
+        and citation <sup class="reference">[1]</sup>.
+      </p>
+
+      <blockquote id="sel-quote">
+        Quoted text inside the selection range with a bare link https://example.com/ref
+        that should be filtered cleanly.
+      </blockquote>
+
+      <ul>
+        <li id="sel-li-1">First selected list item.</li>
+        <li id="sel-li-2">Second selected list item [2].</li>
+      </ul>
+
+      <p id="after">Trailing unselected paragraph outside the range.</p>
+    </article>
+  </body>
+</html>

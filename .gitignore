@@ -1,0 +1,14 @@
+node_modules/
+.test-tmp/
+dist/
+dist-desktop/
+release/
+.DS_Store
+*.pem
+*.key
+.env*
+key.json
+*credentials*.json
+*token*.json
+*.local*
+.local*

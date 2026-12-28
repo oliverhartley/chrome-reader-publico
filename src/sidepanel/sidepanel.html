@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chrome Reader — Side Panel</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <div id="app" class="cr-app">
+      <!-- Top Action Header -->
+      <header class="cr-header">
+        <div class="cr-brand">
+          <img
+            src="../icons/icon-32.png"
+            alt=""
+            class="cr-brand-icon"
+            width="20"
+            height="20"
+          />
+          <span class="cr-brand-title">Chrome Reader</span>
+          <span id="app-version" class="cr-brand-version" aria-label="Extension version">v1.1.3</span>
+        </div>
+        <div class="cr-header-actions" role="toolbar" aria-label="Document actions">
+          <button
+            id="btn-read-page"
+            type="button"
+            class="cr-btn cr-btn-primary"
+            title="Read active page aloud"
+          >
+            Read Page
+          </button>
+          <button
+            id="btn-read-selection"
+            type="button"
+            class="cr-btn"
+            title="Read selected text on page"
+          >
+            Selection
+          </button>
+          <button
+            id="btn-toggle-paste"
+            type="button"
+            class="cr-btn"
+            aria-expanded="false"
+            aria-controls="paste-panel"
+            title="Drop PDF or paste text"
+          >
+            PDF / Paste
+          </button>
+          <button
+            id="btn-toggle-outline"
+            type="button"
+            class="cr-btn cr-btn-icon"
+            aria-expanded="false"
+            aria-controls="outline-drawer"
+            title="Toggle Outline (O)"
+            aria-label="Toggle Outline"
+          >
+            Outline
+          </button>
+          <button
+            id="btn-toggle-settings"
+            type="button"
+            class="cr-btn cr-btn-icon"
+            aria-expanded="false"
+            aria-controls="settings-drawer"
+            title="Settings"
+            aria-label="Settings"
+          >
+            Settings
+          </button>
+          <button
+            id="btn-toggle-theme"
+            type="button"
+            class="cr-btn cr-btn-icon"
+            title="Toggle Light/Dark theme (T)"
+            aria-label="Toggle Light/Dark theme"
+          >
+            Theme
+          </button>
+        </div>
+      </header>
+
+      <!-- Status Strip -->
+      <section id="status-strip" class="cr-status-strip" aria-label="Status">
+        <div class="cr-badges">
+          <span id="badge-source" class="cr-badge cr-badge-source" hidden>Article</span>
+          <span id="badge-langs" class="cr-badge cr-badge-lang" hidden>en-US</span>
+        </div>
+        <div id="extracting-banner" class="cr-banner cr-banner-info" hidden>
+          <span class="cr-spinner" aria-hidden="true"></span>
+          <span>Extracting readable content…</span>
+        </div>
+        <div
+          id="extraction-notice-banner"
+          class="cr-banner cr-banner-info cr-banner-dismissible"
+          role="status"
+          hidden
+        >
+          <span id="extraction-notice-text" class="cr-banner-text"></span>
+          <button
+            id="btn-dismiss-notice"
+            type="button"
+            class="cr-btn cr-btn-sm cr-banner-dismiss"
+            aria-label="Dismiss notice"
+            title="Dismiss notice"
+          >
+            Dismiss
+          </button>
+        </div>
+        <div id="playback-error-banner" class="cr-banner cr-banner-error" role="alert" hidden>
+          <span id="playback-error-text"></span>
+        </div>
+      </section>
+
+      <!-- Inline PDF / Paste Panel -->
+      <section
+        id="paste-panel"
+        class="cr-drawer cr-paste-panel"
+        aria-label="Drop PDF or paste text"
+        hidden
+      >
+        <div class="cr-drawer-header">
+          <h2 class="cr-drawer-title">Drop PDF / TXT / MD or Paste Text</h2>
+          <button
+            id="btn-close-paste"
+            type="button"
+            class="cr-btn cr-btn-sm"
+            aria-label="Close PDF and paste panel"
+          >
+            Close
+          </button>
+        </div>
+
+        <div id="drop-zone" class="cr-dropzone" tabindex="0">
+          <p class="cr-dropzone-text">
+            Drag &amp; drop a <strong>.pdf</strong>, <strong>.txt</strong>, or
+            <strong>.md</strong> file here, or select a file:
+          </p>
+          <label class="cr-file-label">
+            <input
+              id="file-input"
+              type="file"
+              accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+            />
+            <span class="cr-btn cr-btn-sm">Choose File…</span>
+          </label>
+        </div>
+
+        <div class="cr-paste-form">
+          <label class="cr-field-label" for="paste-title-input">Title (optional)</label>
+          <input
+            id="paste-title-input"
+            type="text"
+            class="cr-input"
+            placeholder="Optional document title"
+          />
+          <label class="cr-field-label" for="paste-textarea">Pasted Text or Markdown</label>
+          <textarea
+            id="paste-textarea"
+            class="cr-textarea"
+            rows="6"
+            placeholder="Paste article text, notes, or markdown here…"
+          ></textarea>
+          <div class="cr-paste-actions">
+            <button id="btn-read-pasted" type="button" class="cr-btn cr-btn-primary">
+              Read Pasted Text
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Actionable Error Card -->
+      <section id="error-card" class="cr-error-card" role="alert" hidden>
+        <h2 id="error-title" class="cr-error-title"></h2>
+        <p id="error-body" class="cr-error-body"></p>
+        <p id="error-url" class="cr-error-url" hidden></p>
+        <div id="error-actions" class="cr-error-actions"></div>
+      </section>
+
+      <!-- Collapsible Outline Drawer -->
+      <aside
+        id="outline-drawer"
+        class="cr-drawer cr-outline-drawer"
+        aria-label="Document outline"
+        hidden
+      >
+        <div class="cr-drawer-header">
+          <h2 class="cr-drawer-title">Document Outline</h2>
+          <button
+            id="btn-close-outline"
+            type="button"
+            class="cr-btn cr-btn-sm"
+            aria-label="Close outline"
+          >
+            Close
+          </button>
+        </div>
+        <nav id="outline-list" class="cr-outline-list"></nav>
+      </aside>
+
+      <!-- Collapsible Settings Drawer -->
+      <aside
+        id="settings-drawer"
+        class="cr-drawer cr-settings-drawer"
+        aria-label="Reader settings"
+        hidden
+      >
+        <div class="cr-drawer-header">
+          <h2 class="cr-drawer-title">Settings (Saved Locally)</h2>
+          <button
+            id="btn-close-settings"
+            type="button"
+            class="cr-btn cr-btn-sm"
+            aria-label="Close settings"
+          >
+            Close
+          </button>
+        </div>
+
+        <div class="cr-settings-body">
+          <div class="cr-setting-group">
+            <div class="cr-setting-subheader">
+              <span class="cr-field-label">Per-Language Voice Overrides</span>
+              <button id="btn-refresh-voices" type="button" class="cr-btn cr-btn-sm">
+                Refresh Voices
+              </button>
+            </div>
+
+            <div class="cr-voice-grid">
+              <select
+                id="voice-lang-select"
+                class="cr-select"
+                aria-label="Language for voice override"
+              ></select>
+              <select
+                id="voice-override-select"
+                class="cr-select"
+                aria-label="Voice for selected language"
+              ></select>
+            </div>
+
+            <div class="cr-secret-row">
+              <input
+                id="voice-custom-lang-input"
+                type="text"
+                class="cr-input"
+                placeholder="Custom BCP-47 tag (e.g. bn-IN, sw-KE)"
+                aria-label="Custom BCP-47 language tag"
+              />
+              <button id="btn-add-lang-tag" type="button" class="cr-btn cr-btn-sm">
+                Add Tag
+              </button>
+              <button id="btn-clear-lang-override" type="button" class="cr-btn cr-btn-sm">
+                Reset Lang
+              </button>
+            </div>
+
+            <ul id="voice-overrides-list" class="cr-overrides-list"></ul>
+          </div>
+
+          <div class="cr-setting-group">
+            <label class="cr-field-label" for="setting-theme">Theme</label>
+            <select id="setting-theme" class="cr-select">
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </div>
+
+          <label class="cr-checkbox-row">
+            <input id="setting-per-paragraph-lang" type="checkbox" />
+            <span>Per-paragraph language switching</span>
+          </label>
+
+          <label class="cr-checkbox-row">
+            <input id="setting-auto-scroll" type="checkbox" />
+            <span>Auto-scroll while reading</span>
+          </label>
+
+          <label class="cr-checkbox-row">
+            <input id="setting-page-highlight" type="checkbox" />
+            <span>Highlight active text on web page</span>
+          </label>
+        </div>
+      </aside>
+
+      <!-- Main Semantic Reader Viewport -->
+      <main id="reader-viewport" class="cr-reader-viewport" tabindex="0">
+        <div id="empty-state" class="cr-empty-state">
+          <h1 class="cr-empty-title">Ready to Read Aloud</h1>
+          <p class="cr-empty-desc">
+            Click <strong>Read Page</strong> to extract the active article, PDF, or Google
+            Doc, highlight text and click <strong>Selection</strong>, or drop a local PDF /
+            paste text.
+          </p>
+          <div class="cr-empty-actions">
+            <button id="btn-empty-read" type="button" class="cr-btn cr-btn-primary">
+              Read Active Page
+            </button>
+            <button id="btn-empty-paste" type="button" class="cr-btn">
+              Drop PDF / Paste Text
+            </button>
+          </div>
+          <p class="cr-shortcut-hint">
+            Shortcuts: <code>Space</code> Play/Pause · <code>←</code>/<code>→</code> Sentence ·
+            <code>[</code>/<code>]</code> Paragraph · <code>↑</code>/<code>↓</code> Speed ·
+            <code>O</code> Outline · <code>T</code> Theme
+          </p>
+        </div>
+
+        <article id="document-container" class="cr-document" hidden>
+          <header id="doc-header" class="cr-doc-header">
+            <h1 id="doc-title" class="cr-doc-title"></h1>
+            <p id="doc-byline" class="cr-doc-byline" hidden></p>
+          </header>
+          <div id="reader-blocks" class="cr-reader-blocks"></div>
+        </article>
+
+        <button
+          id="btn-follow-reading"
+          type="button"
+          class="cr-follow-btn"
+          hidden
+        >
+          Follow Reading
+        </button>
+      </main>
+
+      <!-- Sticky Playback Footer -->
+      <footer id="player-footer" class="cr-footer">
+        <div class="cr-progress-row">
+          <div
+            id="progress-bar-track"
+            class="cr-progress-track"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            aria-label="Reading progress"
+          >
+            <div id="progress-bar-fill" class="cr-progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="cr-meta-row">
+          <span id="chunk-counter" class="cr-meta-text">Chunk 0 / 0</span>
+          <span class="cr-meta-text">
+            <span id="time-elapsed">00:00</span> / <span id="time-remaining">00:00</span>
+          </span>
+        </div>
+
+        <div class="cr-transport-row">
+          <button
+            id="btn-prev-para"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Previous Paragraph ([)"
+            aria-label="Previous Paragraph"
+          >
+            ⏮
+          </button>
+          <button
+            id="btn-prev-sent"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Previous Sentence (← / J)"
+            aria-label="Previous Sentence"
+          >
+            ⏪
+          </button>
+          <button
+            id="btn-play-pause"
+            type="button"
+            class="cr-btn cr-btn-primary cr-btn-play"
+            title="Play or Pause (Space)"
+            aria-label="Play"
+          >
+            ▶ Play
+          </button>
+          <button
+            id="btn-stop"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Stop (Esc)"
+            aria-label="Stop"
+          >
+            ⏹
+          </button>
+          <button
+            id="btn-next-sent"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Next Sentence (→ / L)"
+            aria-label="Next Sentence"
+          >
+            ⏩
+          </button>
+          <button
+            id="btn-next-para"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Next Paragraph (])"
+            aria-label="Next Paragraph"
+          >
+            ⏭
+          </button>
+        </div>
+
+        <div class="cr-speed-row">
+          <button
+            id="btn-speed-down"
+            type="button"
+            class="cr-btn cr-btn-sm"
+            title="Decrease speed (-)"
+            aria-label="Decrease speed"
+          >
+            −
+          </button>
+          <input
+            id="speed-slider"
+            type="range"
+            class="cr-speed-slider"
+            min="0.75"
+            max="2.5"
+            step="0.05"
+            value="1"
+            aria-label="Playback speed"
+          />
+          <button
+            id="btn-speed-up"
+            type="button"
+            class="cr-btn cr-btn-sm"
+            title="Increase speed (+)"
+            aria-label="Increase speed"
+          >
+            +
+          </button>
+          <span id="speed-label" class="cr-speed-label">1.00x</span>
+        </div>
+
+        <div id="speed-presets" class="cr-speed-presets" role="group" aria-label="Speed presets">
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="0.8">0.8x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="1">1.0x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="1.1">1.1x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="1.25">1.25x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="1.5">1.5x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="2">2.0x</button>
+        </div>
+      </footer>
+    </div>
+
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

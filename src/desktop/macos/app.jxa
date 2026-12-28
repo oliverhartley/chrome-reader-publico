@@ -1,0 +1,1354 @@
+ObjC.import('Cocoa');
+ObjC.import('WebKit');
+ObjC.import('AVFoundation');
+ObjC.import('Foundation');
+
+(function () {
+  'use strict';
+
+  function getEnvString(name) {
+    var val = $.NSProcessInfo.processInfo.environment.objectForKey(name);
+    if (!val || val.isNil()) {
+      return '';
+    }
+    return ObjC.unwrap(val);
+  }
+
+  function resolvePaths() {
+    var resourcesDir = getEnvString('CHROME_READER_RESOURCES');
+    var appDir = getEnvString('CHROME_READER_APP_DIR');
+
+    if (!resourcesDir) {
+      var args = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments) || [];
+      var scriptPath = args.length > 1 ? String(args[1]) : '';
+      if (scriptPath) {
+        var macosFolder = ObjC.unwrap(
+          $(scriptPath).stringByDeletingLastPathComponent,
+        );
+        resourcesDir = ObjC.unwrap(
+          $(macosFolder).stringByDeletingLastPathComponent,
+        );
+      }
+    }
+
+    if (!appDir && resourcesDir) {
+      appDir = resourcesDir + '/app';
+    }
+
+    return {
+      resourcesDir: resourcesDir,
+      appDir: appDir,
+      helpersPath: resourcesDir + '/macos/jxa-helpers.js',
+      iconPath: resourcesDir + '/AppIcon.icns',
+      htmlPath: appDir + '/desktop.html',
+    };
+  }
+
+  var PATHS = resolvePaths();
+  var helpersSource = $.NSString.stringWithContentsOfFileEncodingError(
+    PATHS.helpersPath,
+    $.NSUTF8StringEncoding,
+    null,
+  );
+  if (!helpersSource || helpersSource.isNil()) {
+    throw new Error('Unable to load jxa-helpers.js from ' + PATHS.helpersPath);
+  }
+  (0, eval)(ObjC.unwrap(helpersSource));
+  var Helpers = globalThis.ChromeReaderJxaHelpers;
+  if (!Helpers) {
+    throw new Error('ChromeReaderJxaHelpers failed to initialize.');
+  }
+
+  var app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
+
+  var fm = $.NSFileManager.defaultManager;
+  if (fm.fileExistsAtPath(PATHS.iconPath)) {
+    var dockIcon = $.NSImage.alloc.initWithContentsOfFile(PATHS.iconPath);
+    if (dockIcon && !dockIcon.isNil()) {
+      app.setApplicationIconImage(dockIcon);
+    }
+  }
+
+  // Storage directory: ~/Library/Application Support/Chrome Reader/settings.json
+  var appSupportDirs = $.NSSearchPathForDirectoriesInDomains(
+    $.NSApplicationSupportDirectory,
+    $.NSUserDomainMask,
+    true,
+  );
+  var baseAppSupport =
+    appSupportDirs.count > 0
+      ? ObjC.unwrap(appSupportDirs.objectAtIndex(0))
+      : ObjC.unwrap($.NSHomeDirectory()) + '/Library/Application Support';
+  var storageDir = baseAppSupport + '/Chrome Reader';
+  var storageFile = storageDir + '/settings.json';
+
+  function readStorageObject() {
+    if (!fm.fileExistsAtPath(storageFile)) {
+      return {};
+    }
+    var nsStr = $.NSString.stringWithContentsOfFileEncodingError(
+      storageFile,
+      $.NSUTF8StringEncoding,
+      null,
+    );
+    if (!nsStr || nsStr.isNil()) {
+      return {};
+    }
+    try {
+      var parsed = JSON.parse(ObjC.unwrap(nsStr));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed
+        : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  function writeStorageObject(obj) {
+    fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(
+      storageDir,
+      true,
+      null,
+      null,
+    );
+    var json = JSON.stringify(obj, null, 2);
+    var nsStr = $(json);
+    nsStr.writeToFileAtomicallyEncodingError(
+      storageFile,
+      true,
+      $.NSUTF8StringEncoding,
+      null,
+    );
+  }
+
+  // Bridge state & queued startup file-open events
+  var webView = null;
+  var mainWindow = null;
+  var bridgeReady = false;
+  var queuedEvents = [];
+  var lastActiveBrowser = '';
+  var taskCounter = 1;
+  var pendingTasks = {};
+
+  function evalWebViewScript(js) {
+    if (!webView || webView.isNil()) {
+      return;
+    }
+    webView.evaluateJavaScriptCompletionHandler(js, null);
+  }
+
+  function sendBridgeResponse(id, ok, result, errorMessage) {
+    var envelope = { id: id, ok: Boolean(ok) };
+    if (ok) {
+      envelope.result = result === undefined ? null : result;
+    } else {
+      envelope.error = errorMessage || 'Native macOS bridge error';
+    }
+    evalWebViewScript(Helpers.buildEvaluateBridgeReceiveScript(envelope));
+  }
+
+  function emitBridgeEvent(event) {
+    if (!bridgeReady) {
+      queuedEvents.push(event);
+      return;
+    }
+    evalWebViewScript(Helpers.buildEvaluateBridgeEventScript(event));
+  }
+
+  function flushQueuedEvents() {
+    if (!bridgeReady || queuedEvents.length === 0) {
+      return;
+    }
+    var copy = queuedEvents.slice();
+    queuedEvents = [];
+    for (var i = 0; i < copy.length; i += 1) {
+      evalWebViewScript(Helpers.buildEvaluateBridgeEventScript(copy[i]));
+    }
+  }
+
+  function readOpenedFilePayload(filePath) {
+    var cleanPath = String(filePath || '');
+    if (!Helpers.isSupportedDocumentPath(cleanPath)) {
+      return {
+        error: 'Unsupported file type. Supported formats: .pdf, .md, .txt, .html.',
+      };
+    }
+    var attrs = fm.attributesOfItemAtPathError(cleanPath, null);
+    var fileSize = 0;
+    if (attrs && !attrs.isNil()) {
+      var sizeNum = attrs.objectForKey($.NSFileSize);
+      if (sizeNum && !sizeNum.isNil()) {
+        fileSize = Number(ObjC.unwrap(sizeNum)) || 0;
+      }
+    }
+    if (fileSize > Helpers.MAX_FILE_BYTES) {
+      return {
+        error: 'File exceeds the 25 MB size limit.',
+      };
+    }
+
+    var fileName = ObjC.unwrap($(cleanPath).lastPathComponent);
+    var mimeType = Helpers.inferMimeType(cleanPath);
+    var isBinary = Helpers.isBinaryDocumentPath(cleanPath);
+
+    if (isBinary) {
+      var nsData = $.NSData.dataWithContentsOfFile(cleanPath);
+      if (!nsData || nsData.isNil()) {
+        return { error: 'Unable to read PDF file from disk.' };
+      }
+      var len = Number(nsData.length) || 0;
+      if (len > Helpers.MAX_FILE_BYTES) {
+        return { error: 'PDF exceeds the 25 MB size limit.' };
+      }
+      var b64 = ObjC.unwrap(nsData.base64EncodedStringWithOptions(0));
+      return {
+        file: {
+          name: fileName,
+          path: cleanPath,
+          mimeType: mimeType,
+          byteLength: len,
+          isBase64: true,
+          data: b64,
+        },
+      };
+    }
+
+    var textContent = $.NSString.stringWithContentsOfFileEncodingError(
+      cleanPath,
+      $.NSUTF8StringEncoding,
+      null,
+    );
+    var text =
+      textContent && !textContent.isNil() ? ObjC.unwrap(textContent) : '';
+    if (!text) {
+      var fallbackData = $.NSData.dataWithContentsOfFile(cleanPath);
+      if (fallbackData && !fallbackData.isNil()) {
+        var latin1 = $.NSString.alloc.initWithDataEncoding(
+          fallbackData,
+          $.NSISOLatin1StringEncoding,
+        );
+        if (latin1 && !latin1.isNil()) {
+          text = ObjC.unwrap(latin1);
+        }
+      }
+    }
+
+    return {
+      file: {
+        name: fileName,
+        path: cleanPath,
+        mimeType: mimeType,
+        byteLength: text.length,
+        isBase64: false,
+        data: text,
+      },
+    };
+  }
+
+  // Supported browsers (NEVER launch a browser that isn't already running)
+  var SUPPORTED_BROWSERS = [
+    { name: 'Google Chrome', bundleId: 'com.google.Chrome', flavor: 'chromium' },
+    {
+      name: 'Google Chrome Canary',
+      bundleId: 'com.google.Chrome.canary',
+      flavor: 'chromium',
+    },
+    { name: 'Arc', bundleId: 'company.thebrowser.Browser', flavor: 'chromium' },
+    { name: 'Brave Browser', bundleId: 'com.brave.Browser', flavor: 'chromium' },
+    { name: 'Microsoft Edge', bundleId: 'com.microsoft.edgemac', flavor: 'chromium' },
+    { name: 'Safari', bundleId: 'com.apple.Safari', flavor: 'safari' },
+  ];
+
+  function findBrowserSpecByApp(nsApp) {
+    if (!nsApp || nsApp.isNil()) {
+      return null;
+    }
+    var bundleId = nsApp.bundleIdentifier && !nsApp.bundleIdentifier.isNil()
+      ? ObjC.unwrap(nsApp.bundleIdentifier)
+      : '';
+    var localName = nsApp.localizedName && !nsApp.localizedName.isNil()
+      ? ObjC.unwrap(nsApp.localizedName)
+      : '';
+    for (var i = 0; i < SUPPORTED_BROWSERS.length; i += 1) {
+      var spec = SUPPORTED_BROWSERS[i];
+      if (bundleId === spec.bundleId || localName === spec.name) {
+        return spec;
+      }
+    }
+    return null;
+  }
+
+  function getRunningSupportedBrowsers() {
+    var running = $.NSWorkspace.sharedWorkspace.runningApplications;
+    var count = running.count;
+    var found = [];
+    var seenNames = {};
+    for (var i = 0; i < count; i += 1) {
+      var spec = findBrowserSpecByApp(running.objectAtIndex(i));
+      if (spec && !seenNames[spec.name]) {
+        seenNames[spec.name] = true;
+        found.push(spec);
+      }
+    }
+    if (lastActiveBrowser && seenNames[lastActiveBrowser]) {
+      found.sort(function (a, b) {
+        if (a.name === lastActiveBrowser) return -1;
+        if (b.name === lastActiveBrowser) return 1;
+        return 0;
+      });
+    }
+    return found;
+  }
+
+  function buildBrowserAppleScript(spec) {
+    var sep = Helpers.BROWSER_CAPTURE_DELIMITER;
+    var jsProbe =
+      '(function(){var s="";try{s=String(window.getSelection?window.getSelection().toString():"");}catch(e){}var h="";try{var d=document.documentElement;if(d&&d.outerHTML&&d.outerHTML.length<1800000){h=d.outerHTML;}}catch(e){}return s+"' +
+      sep +
+      '"+h;})()';
+    var escapedJs = jsProbe.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+    if (spec.flavor === 'safari') {
+      return [
+        'tell application "Safari"',
+        '  if (count of windows) = 0 then return ""',
+        '  set t to current tab of front window',
+        '  set u to URL of t',
+        '  set n to name of t',
+        '  set selPart to ""',
+        '  set htmlPart to ""',
+        '  try',
+        '    set jsRes to do JavaScript "' + escapedJs + '" in t',
+        '    if jsRes is not missing value then return (u & "' + sep + '" & n & "' + sep + '" & jsRes)',
+        '  end try',
+        '  try',
+        '    set srcText to source of t',
+        '    if (length of srcText) < 1800000 then set htmlPart to srcText',
+        '  end try',
+        '  return (u & "' + sep + '" & n & "' + sep + '" & selPart & "' + sep + '" & htmlPart)',
+        'end tell',
+      ].join('\n');
+    }
+
+    return [
+      'tell application "' + spec.name + '"',
+      '  if (count of windows) = 0 then return ""',
+      '  set t to active tab of front window',
+      '  set u to URL of t',
+      '  set n to title of t',
+      '  try',
+      '    set jsRes to execute t javascript "' + escapedJs + '"',
+      '    if jsRes is not missing value then return (u & "' + sep + '" & n & "' + sep + '" & jsRes)',
+      '  end try',
+      '  return (u & "' + sep + '" & n & "' + sep + '" & "" & "' + sep + '" & "")',
+      'end tell',
+    ].join('\n');
+  }
+
+  // Main-thread dispatcher (uses performSelectorOnMainThread without ObjC blocks)
+  ObjC.registerSubclass({
+    name: 'CRMainDispatcher',
+    methods: {
+      'finishTaskById:': {
+        types: ['void', ['id']],
+        implementation: function (taskIdObj) {
+          var taskId = ObjC.unwrap(taskIdObj);
+          var entry = pendingTasks[taskId];
+          if (!entry) {
+            return;
+          }
+          delete pendingTasks[taskId];
+          handleTaskFinishedOnMain(entry);
+        },
+      },
+      'emitSpeechEventJson:': {
+        types: ['void', ['id']],
+        implementation: function (jsonObj) {
+          try {
+            var ev = JSON.parse(ObjC.unwrap(jsonObj));
+            emitBridgeEvent(ev);
+          } catch (_e) {
+            // Ignore malformed internal event
+          }
+        },
+      },
+    },
+  });
+
+  var mainDispatcher = $.CRMainDispatcher.alloc.init;
+
+  // Task termination observer (zero ObjC blocks)
+  ObjC.registerSubclass({
+    name: 'CRTaskObserver',
+    methods: {
+      'onTaskDidTerminate:': {
+        types: ['void', ['id']],
+        implementation: function (notification) {
+          var taskObj = notification.object;
+          var matchedId = null;
+          var keys = Object.keys(pendingTasks);
+          for (var i = 0; i < keys.length; i += 1) {
+            var k = keys[i];
+            if (pendingTasks[k].task.isEqual(taskObj)) {
+              matchedId = k;
+              break;
+            }
+          }
+          if (!matchedId) {
+            return;
+          }
+          $.NSNotificationCenter.defaultCenter.removeObserverNameObject(
+            taskObserver,
+            $.NSTaskDidTerminateNotification,
+            taskObj,
+          );
+          mainDispatcher.performSelectorOnMainThreadWithObjectWaitUntilDone(
+            'finishTaskById:',
+            $(matchedId),
+            false,
+          );
+        },
+      },
+    },
+  });
+
+  var taskObserver = $.CRTaskObserver.alloc.init;
+
+  function readPipeUtf8(pipe) {
+    if (!pipe) {
+      return '';
+    }
+    var data = pipe.fileHandleForReading.readDataToEndOfFile;
+    if (!data || data.isNil() || Number(data.length) === 0) {
+      return '';
+    }
+    var str = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
+    return str && !str.isNil() ? ObjC.unwrap(str) : '';
+  }
+
+  function removeFileIfExists(p) {
+    if (p && fm.fileExistsAtPath(p)) {
+      fm.removeItemAtPathError(p, null);
+    }
+  }
+
+  function handleTaskFinishedOnMain(entry) {
+    var exitCode = Number(entry.task.terminationStatus);
+
+    if (entry.kind === 'curl') {
+      var stdoutText = readPipeUtf8(entry.stdoutPipe);
+      var stderrText = readPipeUtf8(entry.stderrPipe);
+      var rawHeaders = '';
+      if (fm.fileExistsAtPath(entry.headerFile)) {
+        var hdrStr = $.NSString.stringWithContentsOfFileEncodingError(
+          entry.headerFile,
+          $.NSUTF8StringEncoding,
+          null,
+        );
+        if (hdrStr && !hdrStr.isNil()) {
+          rawHeaders = ObjC.unwrap(hdrStr);
+        }
+      }
+
+      var headerMeta = Helpers.parseCurlHeaders(rawHeaders);
+      var writeMeta = Helpers.parseCurlWriteOut(stdoutText, entry.targetUrl);
+      var status = writeMeta.status || headerMeta.status || 0;
+      var finalUrl = writeMeta.url || entry.targetUrl;
+      var contentType = writeMeta.contentType || headerMeta.contentType || '';
+
+      if (exitCode !== 0 && status === 0) {
+        removeFileIfExists(entry.headerFile);
+        removeFileIfExists(entry.bodyFile);
+        sendBridgeResponse(entry.reqId, true, {
+          ok: false,
+          status: 0,
+          url: finalUrl,
+          contentType: contentType,
+          isBase64: false,
+          body: '',
+          error: stderrText.trim() || 'Network request failed (curl exit ' + exitCode + ').',
+        });
+        return;
+      }
+
+      var isBinary = Helpers.isBinaryContentType(contentType, finalUrl);
+      var bodyData = fm.fileExistsAtPath(entry.bodyFile)
+        ? $.NSData.dataWithContentsOfFile(entry.bodyFile)
+        : null;
+
+      removeFileIfExists(entry.headerFile);
+      removeFileIfExists(entry.bodyFile);
+
+      if (!bodyData || bodyData.isNil()) {
+        sendBridgeResponse(entry.reqId, true, {
+          ok: status >= 200 && status < 300,
+          status: status,
+          url: finalUrl,
+          contentType: contentType,
+          isBase64: false,
+          body: '',
+        });
+        return;
+      }
+
+      if (Number(bodyData.length) > Helpers.MAX_FILE_BYTES) {
+        sendBridgeResponse(entry.reqId, true, {
+          ok: false,
+          status: status,
+          url: finalUrl,
+          contentType: contentType,
+          isBase64: false,
+          body: '',
+          error: 'Remote response exceeds the 25 MB size limit.',
+        });
+        return;
+      }
+
+      if (!isBinary) {
+        var utf8 = $.NSString.alloc.initWithDataEncoding(
+          bodyData,
+          $.NSUTF8StringEncoding,
+        );
+        if (utf8 && !utf8.isNil()) {
+          sendBridgeResponse(entry.reqId, true, {
+            ok: status >= 200 && status < 300,
+            status: status,
+            url: finalUrl,
+            contentType: contentType,
+            isBase64: false,
+            body: ObjC.unwrap(utf8),
+          });
+          return;
+        }
+      }
+
+      var b64 = ObjC.unwrap(bodyData.base64EncodedStringWithOptions(0));
+      sendBridgeResponse(entry.reqId, true, {
+        ok: status >= 200 && status < 300,
+        status: status,
+        url: finalUrl,
+        contentType: contentType,
+        isBase64: true,
+        body: b64,
+      });
+      return;
+    }
+
+    if (entry.kind === 'browser-capture') {
+      var capOut = '';
+      if (fm.fileExistsAtPath(entry.outFile)) {
+        var outStr = $.NSString.stringWithContentsOfFileEncodingError(
+          entry.outFile,
+          $.NSUTF8StringEncoding,
+          null,
+        );
+        if (outStr && !outStr.isNil()) {
+          capOut = ObjC.unwrap(outStr);
+        }
+      }
+      if (entry.outHandle) {
+        try {
+          entry.outHandle.closeFile;
+        } catch (_e) {
+          // Ignore close error
+        }
+      }
+      removeFileIfExists(entry.outFile);
+      var capErr = readPipeUtf8(entry.stderrPipe);
+      if (exitCode !== 0) {
+        var nextIndex = entry.candidateIndex + 1;
+        if (
+          capErr.indexOf('-1743') === -1 &&
+          capErr.toLowerCase().indexOf('not authorized') === -1 &&
+          nextIndex < entry.candidates.length
+        ) {
+          launchBrowserCaptureCandidate(entry.reqId, entry.candidates, nextIndex);
+          return;
+        }
+        sendBridgeResponse(entry.reqId, true, {
+          browser: entry.browserName,
+          url: '',
+          title: '',
+          error:
+            capErr.trim() ||
+            'Unable to read active tab from ' + entry.browserName + '.',
+        });
+        return;
+      }
+
+      var parsedCap = Helpers.parseBrowserCaptureOutput(capOut, entry.browserName);
+      if (parsedCap.error && entry.candidateIndex + 1 < entry.candidates.length) {
+        launchBrowserCaptureCandidate(
+          entry.reqId,
+          entry.candidates,
+          entry.candidateIndex + 1,
+        );
+        return;
+      }
+      sendBridgeResponse(entry.reqId, true, parsedCap);
+      return;
+    }
+
+    if (entry.kind === 'say-speech') {
+      var uttId = entry.utteranceId;
+      if (activeSayTaskId === entry.taskId) {
+        activeSayTaskId = null;
+      }
+      if (entry.cancelled || exitCode !== 0) {
+        emitBridgeEvent({ type: 'speech:cancel', utteranceId: uttId });
+      } else {
+        emitBridgeEvent({ type: 'speech:end', utteranceId: uttId });
+      }
+    }
+  }
+
+  function startCurlFetch(reqId, rawUrl) {
+    var validated = Helpers.validateHttpUrl(rawUrl);
+    if (!validated.ok) {
+      sendBridgeResponse(reqId, true, {
+        ok: false,
+        status: 0,
+        url: String(rawUrl || ''),
+        contentType: '',
+        isBase64: false,
+        body: '',
+        error: validated.error,
+      });
+      return;
+    }
+
+    var taskId = 'task_' + taskCounter++;
+    var tmpBase = ObjC.unwrap($.NSTemporaryDirectory()) + 'cr_fetch_' + taskId;
+    var headerFile = tmpBase + '.hdr';
+    var bodyFile = tmpBase + '.body';
+
+    var task = $.NSTask.alloc.init;
+    task.launchPath = '/usr/bin/curl';
+    task.arguments = $([
+      '-sS',
+      '-L',
+      '--max-time',
+      '25',
+      '--max-filesize',
+      String(Helpers.MAX_FILE_BYTES + 1024 * 1024),
+      '-D',
+      headerFile,
+      '-o',
+      bodyFile,
+      '-w',
+      '\n__CR_CURL_META__\t%{http_code}\t%{url_effective}\t%{content_type}',
+      validated.url,
+    ]);
+
+    var stdoutPipe = $.NSPipe.pipe;
+    var stderrPipe = $.NSPipe.pipe;
+    task.standardOutput = stdoutPipe;
+    task.standardError = stderrPipe;
+
+    pendingTasks[taskId] = {
+      taskId: taskId,
+      kind: 'curl',
+      reqId: reqId,
+      targetUrl: validated.url,
+      task: task,
+      stdoutPipe: stdoutPipe,
+      stderrPipe: stderrPipe,
+      headerFile: headerFile,
+      bodyFile: bodyFile,
+    };
+
+    $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(
+      taskObserver,
+      'onTaskDidTerminate:',
+      $.NSTaskDidTerminateNotification,
+      task,
+    );
+
+    try {
+      task.launch;
+    } catch (err) {
+      $.NSNotificationCenter.defaultCenter.removeObserverNameObject(
+        taskObserver,
+        $.NSTaskDidTerminateNotification,
+        task,
+      );
+      delete pendingTasks[taskId];
+      removeFileIfExists(headerFile);
+      removeFileIfExists(bodyFile);
+      sendBridgeResponse(reqId, false, null, String(err));
+    }
+  }
+
+  function launchBrowserCaptureCandidate(reqId, candidates, index) {
+    if (index >= candidates.length) {
+      sendBridgeResponse(reqId, true, {
+        browser: '',
+        url: '',
+        title: '',
+        error:
+          'No supported browser (Chrome, Safari, Arc, Brave, or Edge) is currently open. Open an article in your browser or use Read URL / Read Clipboard.',
+      });
+      return;
+    }
+
+    var spec = candidates[index];
+    var scriptSrc = buildBrowserAppleScript(spec);
+    var taskId = 'task_' + taskCounter++;
+    var outFile =
+      ObjC.unwrap($.NSTemporaryDirectory()) + 'cr_browser_' + taskId + '.txt';
+    fm.createFileAtPathContentsAttributes(outFile, $.NSData.data, null);
+    var outHandle = $.NSFileHandle.fileHandleForWritingAtPath(outFile);
+
+    var task = $.NSTask.alloc.init;
+    task.launchPath = '/usr/bin/osascript';
+    task.arguments = $(['-l', 'AppleScript', '-e', scriptSrc]);
+
+    var stderrPipe = $.NSPipe.pipe;
+    task.standardOutput = outHandle;
+    task.standardError = stderrPipe;
+
+    pendingTasks[taskId] = {
+      taskId: taskId,
+      kind: 'browser-capture',
+      reqId: reqId,
+      browserName: spec.name,
+      candidates: candidates,
+      candidateIndex: index,
+      task: task,
+      outFile: outFile,
+      outHandle: outHandle,
+      stderrPipe: stderrPipe,
+    };
+
+    $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(
+      taskObserver,
+      'onTaskDidTerminate:',
+      $.NSTaskDidTerminateNotification,
+      task,
+    );
+
+    try {
+      task.launch;
+    } catch (err) {
+      $.NSNotificationCenter.defaultCenter.removeObserverNameObject(
+        taskObserver,
+        $.NSTaskDidTerminateNotification,
+        task,
+      );
+      delete pendingTasks[taskId];
+      try {
+        if (outHandle) outHandle.closeFile;
+      } catch (_e) {
+        // Ignore
+      }
+      removeFileIfExists(outFile);
+      sendBridgeResponse(reqId, false, null, String(err));
+    }
+  }
+
+  // Track last active browser so Capture Browser prioritizes the browser you just left
+  ObjC.registerSubclass({
+    name: 'CRWorkspaceObserver',
+    methods: {
+      'onWorkspaceAppActivated:': {
+        types: ['void', ['id']],
+        implementation: function (notification) {
+          var userInfo = notification.userInfo;
+          if (!userInfo || userInfo.isNil()) {
+            return;
+          }
+          var appKey = $.NSWorkspaceApplicationKey || 'NSWorkspaceApplicationKey';
+          var activatedApp = userInfo.objectForKey(appKey);
+          var spec = findBrowserSpecByApp(activatedApp);
+          if (spec) {
+            lastActiveBrowser = spec.name;
+          }
+        },
+      },
+    },
+  });
+
+  var workspaceObserver = $.CRWorkspaceObserver.alloc.init;
+  $.NSWorkspace.sharedWorkspace.notificationCenter.addObserverSelectorNameObject(
+    workspaceObserver,
+    'onWorkspaceAppActivated:',
+    $.NSWorkspaceDidActivateApplicationNotification,
+    null,
+  );
+
+  // AVSpeechSynthesizer + Delegate (no ObjC blocks, no struct params)
+  var synthesizer = $.AVSpeechSynthesizer.alloc.init;
+  var currentSpeech = null;
+  var activeSayTaskId = null;
+
+  function dispatchSpeechEventOnMain(ev) {
+    mainDispatcher.performSelectorOnMainThreadWithObjectWaitUntilDone(
+      'emitSpeechEventJson:',
+      $(JSON.stringify(ev)),
+      false,
+    );
+  }
+
+  ObjC.registerSubclass({
+    name: 'CRSpeechDelegate',
+    methods: {
+      'speechSynthesizer:didStartSpeechUtterance:': {
+        types: ['void', ['id', 'id']],
+        implementation: function (_synth, utterance) {
+          if (currentSpeech && utterance.isEqual(currentSpeech.utterance)) {
+            dispatchSpeechEventOnMain({
+              type: 'speech:start',
+              utteranceId: currentSpeech.id,
+            });
+          }
+        },
+      },
+      'speechSynthesizer:didFinishSpeechUtterance:': {
+        types: ['void', ['id', 'id']],
+        implementation: function (_synth, utterance) {
+          if (currentSpeech && utterance.isEqual(currentSpeech.utterance)) {
+            var id = currentSpeech.id;
+            var cancelled = currentSpeech.cancelled;
+            currentSpeech = null;
+            dispatchSpeechEventOnMain({
+              type: cancelled ? 'speech:cancel' : 'speech:end',
+              utteranceId: id,
+            });
+          }
+        },
+      },
+      'speechSynthesizer:didCancelSpeechUtterance:': {
+        types: ['void', ['id', 'id']],
+        implementation: function (_synth, utterance) {
+          if (currentSpeech && utterance.isEqual(currentSpeech.utterance)) {
+            var id = currentSpeech.id;
+            currentSpeech = null;
+            dispatchSpeechEventOnMain({
+              type: 'speech:cancel',
+              utteranceId: id,
+            });
+          }
+        },
+      },
+    },
+  });
+
+  var speechDelegate = $.CRSpeechDelegate.alloc.init;
+  synthesizer.delegate = speechDelegate;
+
+  function stopNativeSpeech() {
+    if (currentSpeech) {
+      currentSpeech.cancelled = true;
+    }
+    if (synthesizer.speaking) {
+      synthesizer.stopSpeakingAtBoundary($.AVSpeechBoundaryImmediate);
+    }
+    if (activeSayTaskId && pendingTasks[activeSayTaskId]) {
+      pendingTasks[activeSayTaskId].cancelled = true;
+      try {
+        pendingTasks[activeSayTaskId].task.terminate;
+      } catch (_e) {
+        // Ignore
+      }
+      activeSayTaskId = null;
+    }
+  }
+
+  function listAVVoices() {
+    var raw = $.AVSpeechSynthesisVoice.speechVoices;
+    var count = raw.count;
+    var out = [];
+    for (var i = 0; i < count; i += 1) {
+      var v = raw.objectAtIndex(i);
+      var id = ObjC.unwrap(v.identifier);
+      var name = ObjC.unwrap(v.name);
+      var lang = ObjC.unwrap(v.language);
+      var quality = Number(v.quality) || 1;
+      var qualityScore = quality >= 3 ? 85 : quality === 2 ? 75 : 60;
+      if (id && name) {
+        out.push({
+          id: id,
+          name: name,
+          lang: lang || 'en-US',
+          engine: 'web-speech',
+          qualityScore: qualityScore,
+          supportsSsmlProsody: false,
+          supportsSsmlEmphasis: false,
+        });
+      }
+    }
+    return out;
+  }
+
+  function speakNativeUtterance(params) {
+    stopNativeSpeech();
+    var utteranceId = String(params.utteranceId || '');
+    var text = String(params.text || '');
+    var lang = String(params.lang || 'en-US');
+    var voiceId = params.voiceId ? String(params.voiceId) : '';
+    var rate = typeof params.rate === 'number' ? params.rate : 1.0;
+    var pitch = typeof params.pitch === 'number' ? params.pitch : 1.0;
+
+    try {
+      var utterance = $.AVSpeechUtterance.speechUtteranceWithString(text);
+      var voice = voiceId
+        ? $.AVSpeechSynthesisVoice.voiceWithIdentifier(voiceId)
+        : null;
+      if (!voice || voice.isNil()) {
+        voice = $.AVSpeechSynthesisVoice.voiceWithLanguage(lang);
+      }
+      if (voice && !voice.isNil()) {
+        utterance.voice = voice;
+      }
+      utterance.rate = Helpers.mapRateToAVSpeech(
+        rate,
+        $.AVSpeechUtteranceMinimumSpeechRate,
+        $.AVSpeechUtteranceDefaultSpeechRate,
+        $.AVSpeechUtteranceMaximumSpeechRate,
+      );
+      utterance.pitchMultiplier = Helpers.mapPitchToAVSpeech(pitch);
+
+      currentSpeech = {
+        id: utteranceId,
+        utterance: utterance,
+        cancelled: false,
+      };
+      synthesizer.speakUtterance(utterance);
+      return true;
+    } catch (_err) {
+      // /usr/bin/say fallback if AVSpeechSynthesizer fails
+      var taskId = 'task_' + taskCounter++;
+      var wpm = Math.max(80, Math.min(450, Math.round(175 * rate)));
+      var task = $.NSTask.alloc.init;
+      task.launchPath = '/usr/bin/say';
+      task.arguments = $(['-r', String(wpm), text]);
+      pendingTasks[taskId] = {
+        taskId: taskId,
+        kind: 'say-speech',
+        utteranceId: utteranceId,
+        cancelled: false,
+        task: task,
+      };
+      activeSayTaskId = taskId;
+      $.NSNotificationCenter.defaultCenter.addObserverSelectorNameObject(
+        taskObserver,
+        'onTaskDidTerminate:',
+        $.NSTaskDidTerminateNotification,
+        task,
+      );
+      task.launch;
+      dispatchSpeechEventOnMain({ type: 'speech:start', utteranceId: utteranceId });
+      return true;
+    }
+  }
+
+  // WKScriptMessageHandler
+  ObjC.registerSubclass({
+    name: 'CRScriptMessageHandler',
+    methods: {
+      'userContentController:didReceiveScriptMessage:': {
+        types: ['void', ['id', 'id']],
+        implementation: function (_ucc, message) {
+          var req;
+          try {
+            var unwrapped = ObjC.deepUnwrap(message.body);
+            req = Helpers.parseBridgeRequestBody(unwrapped);
+          } catch (err) {
+            return;
+          }
+          if (!req || typeof req.id !== 'string' || typeof req.method !== 'string') {
+            return;
+          }
+          var reqId = req.id;
+          var method = req.method;
+          var params = req.params || {};
+
+          try {
+            switch (method) {
+              case 'appReady':
+                bridgeReady = true;
+                sendBridgeResponse(reqId, true, { platform: 'macos-native' });
+                flushQueuedEvents();
+                break;
+
+              case 'fetchUrl':
+                startCurlFetch(reqId, params.url);
+                break;
+
+              case 'readClipboard': {
+                var pb = $.NSPasteboard.generalPasteboard;
+                var htmlObj = pb.stringForType('public.html');
+                var textObj = pb.stringForType('public.utf8-plain-text');
+                if (!textObj || textObj.isNil()) {
+                  textObj = pb.stringForType($.NSPasteboardTypeString);
+                }
+                var clipHtml = htmlObj && !htmlObj.isNil() ? ObjC.unwrap(htmlObj) : '';
+                var clipText = textObj && !textObj.isNil() ? ObjC.unwrap(textObj) : '';
+                sendBridgeResponse(reqId, true, {
+                  text: clipText,
+                  ...(clipHtml ? { html: clipHtml } : {}),
+                });
+                break;
+              }
+
+              case 'captureActiveBrowser': {
+                var candidates = getRunningSupportedBrowsers();
+                launchBrowserCaptureCandidate(reqId, candidates, 0);
+                break;
+              }
+
+              case 'openFileDialog': {
+                var panel = $.NSOpenPanel.openPanel;
+                panel.canChooseFiles = true;
+                panel.canChooseDirectories = false;
+                panel.allowsMultipleSelection = false;
+                panel.allowedFileTypes = $([
+                  'pdf',
+                  'txt',
+                  'md',
+                  'markdown',
+                  'html',
+                  'htm',
+                  'xhtml',
+                ]);
+                var modalRes = panel.runModal;
+                var modalOk =
+                  typeof $.NSModalResponseOK === 'number'
+                    ? $.NSModalResponseOK
+                    : 1;
+                if (Number(modalRes) !== modalOk) {
+                  sendBridgeResponse(reqId, true, null);
+                  break;
+                }
+                var chosenUrl = panel.URL;
+                var chosenPath = chosenUrl && !chosenUrl.isNil()
+                  ? ObjC.unwrap(chosenUrl.path)
+                  : '';
+                if (!chosenPath) {
+                  sendBridgeResponse(reqId, true, null);
+                  break;
+                }
+                var opened = readOpenedFilePayload(chosenPath);
+                if (opened.error) {
+                  sendBridgeResponse(reqId, false, null, opened.error);
+                } else {
+                  sendBridgeResponse(reqId, true, opened.file);
+                }
+                break;
+              }
+
+              case 'storageGet': {
+                var store = readStorageObject();
+                sendBridgeResponse(
+                  reqId,
+                  true,
+                  Helpers.pickStorageRecords(store, params.keys),
+                );
+                break;
+              }
+
+              case 'storageSet': {
+                var current = readStorageObject();
+                var merged = Helpers.mergeStorageRecords(current, params.items);
+                writeStorageObject(merged);
+                sendBridgeResponse(reqId, true, true);
+                break;
+              }
+
+              case 'listVoices':
+                sendBridgeResponse(reqId, true, listAVVoices());
+                break;
+
+              case 'speak':
+                speakNativeUtterance(params);
+                sendBridgeResponse(reqId, true, true);
+                break;
+
+              case 'stopSpeech':
+                stopNativeSpeech();
+                sendBridgeResponse(reqId, true, true);
+                break;
+
+              default:
+                sendBridgeResponse(
+                  reqId,
+                  false,
+                  null,
+                  'Unsupported native bridge method: ' + method,
+                );
+                break;
+            }
+          } catch (err) {
+            sendBridgeResponse(
+              reqId,
+              false,
+              null,
+              err && err.message ? err.message : String(err),
+            );
+          }
+        },
+      },
+    },
+  });
+
+  var scriptMessageHandler = $.CRScriptMessageHandler.alloc.init;
+
+  // Application Delegate (Quit on close + Finder Open With)
+  ObjC.registerSubclass({
+    name: 'CRAppDelegate',
+    methods: {
+      'applicationShouldTerminateAfterLastWindowClosed:': {
+        types: ['BOOL', ['id']],
+        implementation: function () {
+          return true;
+        },
+      },
+      'applicationSupportsSecureRestorableState:': {
+        types: ['BOOL', ['id']],
+        implementation: function () {
+          return true;
+        },
+      },
+      'application:openFiles:': {
+        types: ['void', ['id', 'id']],
+        implementation: function (sender, filenames) {
+          var paths = ObjC.deepUnwrap(filenames) || [];
+          for (var i = 0; i < paths.length; i += 1) {
+            var res = readOpenedFilePayload(paths[i]);
+            if (res.file) {
+              emitBridgeEvent({ type: 'file:open', file: res.file });
+            } else if (res.error) {
+              emitBridgeEvent({ type: 'file:error', message: res.error });
+            }
+          }
+          if (mainWindow && !mainWindow.isNil()) {
+            mainWindow.makeKeyAndOrderFront(null);
+            app.activateIgnoringOtherApps(true);
+          }
+          sender.replyToOpenOrPrint(0);
+        },
+      },
+      'applicationWillTerminate:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          stopNativeSpeech();
+        },
+      },
+    },
+  });
+
+  var appDelegate = $.CRAppDelegate.alloc.init;
+  app.delegate = appDelegate;
+
+  // Native macOS Menu Bar (App, File, Edit, Playback, Window)
+  ObjC.registerSubclass({
+    name: 'CRMenuTarget',
+    methods: {
+      'onOpenFile:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'open-file' });
+        },
+      },
+      'onCaptureBrowser:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'capture-browser' });
+        },
+      },
+      'onReadClipboard:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'read-clipboard' });
+        },
+      },
+      'onOpenSettings:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'toggle-settings' });
+        },
+      },
+      'onPlayPause:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'play-pause' });
+        },
+      },
+      'onStopSpeech:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'stop' });
+        },
+      },
+      'onPrevSentence:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'prev-sentence' });
+        },
+      },
+      'onNextSentence:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'next-sentence' });
+        },
+      },
+      'onToggleOutline:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'toggle-outline' });
+        },
+      },
+      'onToggleTheme:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          emitBridgeEvent({ type: 'menu:action', action: 'toggle-theme' });
+        },
+      },
+    },
+  });
+
+  var menuTarget = $.CRMenuTarget.alloc.init;
+
+  function addMenuItem(menu, title, action, keyEquivalent, target, modifierMask) {
+    var item = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent(
+      title,
+      action,
+      keyEquivalent || '',
+    );
+    if (target) {
+      item.target = target;
+    }
+    if (modifierMask !== undefined) {
+      item.keyEquivalentModifierMask = modifierMask;
+    }
+    menu.addItem(item);
+    return item;
+  }
+
+  function setupMenuBar() {
+    var menubar = $.NSMenu.alloc.init;
+
+    // 1. Application Menu
+    var appMenuItem = $.NSMenuItem.alloc.init;
+    menubar.addItem(appMenuItem);
+    var appMenu = $.NSMenu.alloc.init;
+    addMenuItem(appMenu, 'About Chrome Reader', 'orderFrontStandardAboutPanel:', '', null);
+    appMenu.addItem($.NSMenuItem.separatorItem);
+    addMenuItem(appMenu, 'Settings…', 'onOpenSettings:', ',', menuTarget);
+    appMenu.addItem($.NSMenuItem.separatorItem);
+    addMenuItem(appMenu, 'Quit Chrome Reader', 'terminate:', 'q', null);
+    appMenuItem.submenu = appMenu;
+
+    // 2. File Menu
+    var fileMenuItem = $.NSMenuItem.alloc.init;
+    menubar.addItem(fileMenuItem);
+    var fileMenu = $.NSMenu.alloc.initWithTitle('File');
+    addMenuItem(fileMenu, 'Open File…', 'onOpenFile:', 'o', menuTarget);
+    addMenuItem(
+      fileMenu,
+      'Capture Active Browser',
+      'onCaptureBrowser:',
+      'b',
+      menuTarget,
+      $.NSEventModifierFlagCommand | $.NSEventModifierFlagShift,
+    );
+    addMenuItem(
+      fileMenu,
+      'Read Clipboard',
+      'onReadClipboard:',
+      'v',
+      menuTarget,
+      $.NSEventModifierFlagCommand | $.NSEventModifierFlagShift,
+    );
+    fileMenu.addItem($.NSMenuItem.separatorItem);
+    addMenuItem(fileMenu, 'Close Window', 'performClose:', 'w', null);
+    fileMenuItem.submenu = fileMenu;
+
+    // 3. Edit Menu (essential for Cut/Copy/Paste/Select All in inputs & textareas)
+    var editMenuItem = $.NSMenuItem.alloc.init;
+    menubar.addItem(editMenuItem);
+    var editMenu = $.NSMenu.alloc.initWithTitle('Edit');
+    addMenuItem(editMenu, 'Undo', 'undo:', 'z', null);
+    addMenuItem(
+      editMenu,
+      'Redo',
+      'redo:',
+      'z',
+      null,
+      $.NSEventModifierFlagCommand | $.NSEventModifierFlagShift,
+    );
+    editMenu.addItem($.NSMenuItem.separatorItem);
+    addMenuItem(editMenu, 'Cut', 'cut:', 'x', null);
+    addMenuItem(editMenu, 'Copy', 'copy:', 'c', null);
+    addMenuItem(editMenu, 'Paste', 'paste:', 'v', null);
+    addMenuItem(editMenu, 'Select All', 'selectAll:', 'a', null);
+    editMenuItem.submenu = editMenu;
+
+    // 4. Playback Menu
+    var playbackMenuItem = $.NSMenuItem.alloc.init;
+    menubar.addItem(playbackMenuItem);
+    var playbackMenu = $.NSMenu.alloc.initWithTitle('Playback');
+    addMenuItem(playbackMenu, 'Play / Pause', 'onPlayPause:', 'p', menuTarget);
+    addMenuItem(playbackMenu, 'Stop', 'onStopSpeech:', '.', menuTarget);
+    playbackMenu.addItem($.NSMenuItem.separatorItem);
+    addMenuItem(playbackMenu, 'Previous Sentence', 'onPrevSentence:', '', menuTarget);
+    addMenuItem(playbackMenu, 'Next Sentence', 'onNextSentence:', '', menuTarget);
+    playbackMenu.addItem($.NSMenuItem.separatorItem);
+    addMenuItem(playbackMenu, 'Toggle Outline', 'onToggleOutline:', '', menuTarget);
+    addMenuItem(playbackMenu, 'Toggle Theme', 'onToggleTheme:', '', menuTarget);
+    playbackMenuItem.submenu = playbackMenu;
+
+    // 5. Window Menu
+    var windowMenuItem = $.NSMenuItem.alloc.init;
+    menubar.addItem(windowMenuItem);
+    var windowMenu = $.NSMenu.alloc.initWithTitle('Window');
+    addMenuItem(windowMenu, 'Minimize', 'performMiniaturize:', 'm', null);
+    addMenuItem(windowMenu, 'Zoom', 'performZoom:', '', null);
+    windowMenuItem.submenu = windowMenu;
+
+    app.mainMenu = menubar;
+  }
+
+  setupMenuBar();
+
+  // Create Window & WKWebView
+  var styleMask =
+    $.NSWindowStyleMaskTitled |
+    $.NSWindowStyleMaskClosable |
+    $.NSWindowStyleMaskMiniaturizable |
+    $.NSWindowStyleMaskResizable;
+
+  mainWindow = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(0, 0, 880, 840),
+    styleMask,
+    $.NSBackingStoreBuffered,
+    false,
+  );
+  mainWindow.title = 'Chrome Reader';
+  mainWindow.minSize = $.NSMakeSize(460, 620);
+  mainWindow.center;
+
+  var wkConfig = $.WKWebViewConfiguration.alloc.init;
+  wkConfig.userContentController.addScriptMessageHandlerName(
+    scriptMessageHandler,
+    'chromeReader',
+  );
+  wkConfig.preferences.setValueForKey($(true), 'allowFileAccessFromFileURLs');
+
+  webView = $.WKWebView.alloc.initWithFrameConfiguration(
+    mainWindow.contentView.bounds,
+    wkConfig,
+  );
+  webView.autoresizingMask = $.NSViewWidthSizable | $.NSViewHeightSizable;
+  mainWindow.contentView.addSubview(webView);
+
+  var appDirUrl = $.NSURL.fileURLWithPathIsDirectory(PATHS.appDir, true);
+  var htmlUrl = $.NSURL.fileURLWithPathIsDirectory(PATHS.htmlPath, false);
+  webView.loadFileURLAllowingReadAccessToURL(htmlUrl, appDirUrl);
+
+  mainWindow.makeKeyAndOrderFront(null);
+  app.activateIgnoringOtherApps(true);
+
+  app.run;
+})();

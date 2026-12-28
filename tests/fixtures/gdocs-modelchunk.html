@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fallback Model Chunk Spec - Google Docs</title>
+  </head>
+  <body>
+    <script>
+      window.DOCS_warmStartDocumentLoader = true;
+      DOCS_modelChunk = [
+        {"ty":"is","ibi":1,"s":"Fallback Model Chunk Spec\nFirst paragraph reconstructed from DOCS_modelChunk.\n"},
+        {"ty":"as","st":"paragraph","si":25,"ei":25,"sm":{"ps_hd":1}}
+      ];
+      DOCS_modelChunkParseStart = 1700000000000;
+    </script>
+    <script>
+      DOCS_modelChunk.push({"ty":"is","ibi":78,"s":"Second paragraph appended via DOCS_modelChunk.push with citation [4] and https://example.com/ignored.\n"});
+    </script>
+    <script>
+      DOCS_modelChunk.push([
+        {"ty":"mlti","mts":[{"ty":"is","ibi":160,"s":"Third paragraph inside multi-op chunk.\n"}]},
+        {"ty":"as","st":"paragraph","si":160,"ei":160,"sm":{}}
+      ]);
+    </script>
+    <div class="kix-appview-editor">
+      <canvas aria-hidden="true"></canvas>
+    </div>
+  </body>
+</html>

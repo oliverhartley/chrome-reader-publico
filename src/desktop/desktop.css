@@ -1,0 +1,164 @@
+@import "../sidepanel/sidepanel.css";
+
+.cr-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.cr-desktop-header {
+  padding: 10px 16px;
+}
+
+@media (min-width: 760px) {
+  .cr-desktop-header {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .cr-brand-version {
+    margin-left: 4px;
+  }
+}
+
+.cr-url-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.cr-url-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cr-status-strip {
+  padding: 8px 16px;
+}
+
+.cr-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cr-lang-override-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cr-lang-inline-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+
+.cr-select-compact {
+  width: auto;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.cr-setting-btn-group {
+  display: flex;
+  gap: 6px;
+}
+
+.cr-desktop-workspace {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+@media (min-width: 860px) {
+  .cr-desktop-workspace {
+    flex-direction: row;
+  }
+
+  .cr-desktop-outline {
+    width: 265px;
+    max-height: none;
+    border-bottom: none;
+    border-right: 1px solid var(--border);
+    box-shadow: none;
+    overflow-y: auto;
+  }
+}
+
+.cr-desktop-empty {
+  max-width: 560px;
+  margin-top: 40px;
+  padding: 26px;
+}
+
+.cr-desktop-document {
+  max-width: 74ch;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 22px 26px;
+  box-shadow: var(--shadow);
+}
+
+.cr-desktop-footer {
+  padding: 10px 16px 12px;
+}
+
+.cr-desktop-footer .cr-speed-presets {
+  max-width: 540px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.cr-global-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: none;
+}
+
+.cr-global-drop-card {
+  background: var(--surface);
+  color: var(--text);
+  border: 2px dashed var(--primary);
+  border-radius: 14px;
+  padding: 28px 36px;
+  text-align: center;
+  box-shadow: var(--shadow);
+}
+
+.cr-global-drop-title {
+  margin: 0 0 4px 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.cr-global-drop-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}

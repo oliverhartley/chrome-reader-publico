@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Quarterly Architecture Review - Google Docs</title>
+  </head>
+  <body class="c12 doc-content">
+    <p class="c4 title" id="h.title">
+      <span class="c1">Quarterly Architecture Review</span>
+    </p>
+    <p class="c5 subtitle" id="h.subtitle">
+      <span class="c2">Platform Engineering &amp; Read-Aloud Pipeline</span>
+    </p>
+    <h2 class="c6" id="h.sec1">
+      <span>1. Extraction Strategy</span>
+    </h2>
+    <p class="c0">
+      <span>
+        Google Docs HTML export preserves semantic headings and clean paragraphs
+        <sup><a href="#cmnt1" id="cmnt_ref1">[a]</a></sup>
+        even when citations [1] or links https://docs.example.com/internal appear in prose.
+      </span>
+    </p>
+    <blockquote class="c7">
+      <p class="c0">
+        <span>
+          Always strip comment threads before reading exported documents aloud
+          <sup><a href="#cmnt2" id="cmnt_ref2">[b]</a></sup>.
+        </span>
+      </p>
+    </blockquote>
+    <ul class="c8">
+      <li class="c9"><span>Map p.title to level-1 heading.</span></li>
+      <li class="c9"><span>Map p.subtitle to level-2 heading.</span></li>
+    </ul>
+
+    <hr class="c10" />
+    <div style="border: 1px solid black; padding: 5px;">
+      <p class="c11">
+        <a href="#cmnt_ref1" id="cmnt1">[a]</a>
+        <span>Reviewer comment: please check latency numbers before Friday.</span>
+      </p>
+      <p class="c11">
+        <span>Follow-up reply: numbers updated in section 2.</span>
+      </p>
+    </div>
+    <div>
+      <p class="c11">
+        <a href="#cmnt_ref2" id="cmnt2">[b]</a>
+        <span>Second reviewer note that must be stripped completely.</span>
+      </p>
+    </div>
+  </body>
+</html>

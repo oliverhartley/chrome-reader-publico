@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chrome Reader</title>
+    <link rel="stylesheet" href="desktop.css" />
+  </head>
+  <body>
+    <div id="app" class="cr-app cr-desktop-app">
+      <!-- Top Action Header -->
+      <header class="cr-header cr-desktop-header">
+        <div class="cr-brand">
+          <svg
+            class="cr-brand-icon"
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect width="24" height="24" rx="6" fill="#2563EB" />
+            <path
+              d="M6.5 7.5C8.2 6.8 10.2 6.8 12 7.8C13.8 6.8 15.8 6.8 17.5 7.5V16.8C15.8 16.1 13.8 16.1 12 17.1C10.2 16.1 8.2 16.1 6.5 16.8V7.5Z"
+              stroke="#FFFFFF"
+              stroke-width="1.8"
+              stroke-linejoin="round"
+            />
+            <path d="M12 7.8V17.1" stroke="#FFFFFF" stroke-width="1.6" />
+          </svg>
+          <span class="cr-brand-title">Chrome Reader</span>
+          <span id="app-version" class="cr-brand-version" aria-label="Application version">v1.1.3</span>
+        </div>
+
+        <div class="cr-header-actions" role="toolbar" aria-label="Desktop document actions">
+          <button
+            id="btn-capture-browser"
+            type="button"
+            class="cr-btn cr-btn-primary"
+            title="Capture active browser tab URL, selection, or HTML (Cmd+Shift+B)"
+          >
+            Capture Browser
+          </button>
+          <button
+            id="btn-read-clipboard"
+            type="button"
+            class="cr-btn"
+            title="Read copied text, Markdown, or rich HTML from clipboard (Cmd+Shift+V)"
+          >
+            Read Clipboard
+          </button>
+          <button
+            id="btn-open-file"
+            type="button"
+            class="cr-btn"
+            title="Open local PDF, Markdown, text, or HTML file (Cmd+O)"
+          >
+            Open File…
+          </button>
+          <button
+            id="btn-toggle-paste"
+            type="button"
+            class="cr-btn"
+            aria-expanded="false"
+            aria-controls="paste-panel"
+            title="Paste text or Markdown, or drop a file"
+          >
+            Paste / Drop
+          </button>
+          <button
+            id="btn-toggle-outline"
+            type="button"
+            class="cr-btn cr-btn-icon"
+            aria-expanded="false"
+            aria-controls="outline-drawer"
+            title="Toggle Document Outline (O)"
+            aria-label="Toggle Outline"
+          >
+            Outline
+          </button>
+          <button
+            id="btn-toggle-settings"
+            type="button"
+            class="cr-btn cr-btn-icon"
+            aria-expanded="false"
+            aria-controls="settings-drawer"
+            title="Settings (Cmd+,)"
+            aria-label="Settings"
+          >
+            Settings
+          </button>
+          <button
+            id="btn-toggle-theme"
+            type="button"
+            class="cr-btn cr-btn-icon"
+            title="Toggle Light/Dark theme (T)"
+            aria-label="Toggle Light/Dark theme"
+          >
+            Dark
+          </button>
+        </div>
+      </header>
+
+      <!-- URL Fetch Bar -->
+      <form id="url-form" class="cr-url-bar" aria-label="Read from URL">
+        <label class="cr-sr-only" for="url-input">Web article, PDF, or Google Docs URL</label>
+        <input
+          id="url-input"
+          type="url"
+          class="cr-input cr-url-input"
+          placeholder="Enter web article, PDF, or Google Docs URL (https://…)"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="btn-read-url" type="submit" class="cr-btn cr-btn-primary">
+          Read URL
+        </button>
+      </form>
+
+      <!-- Status Strip -->
+      <section id="status-strip" class="cr-status-strip" aria-label="Status">
+        <div class="cr-status-row">
+          <div class="cr-badges">
+            <span id="badge-source" class="cr-badge cr-badge-source" hidden>Article</span>
+            <span id="badge-langs" class="cr-badge cr-badge-lang" hidden>en-US</span>
+          </div>
+          <div id="doc-lang-override-wrap" class="cr-lang-override-inline" hidden>
+            <label class="cr-lang-inline-label" for="doc-lang-select">Language</label>
+            <select
+              id="doc-lang-select"
+              class="cr-select cr-select-compact"
+              aria-label="Document language override"
+            ></select>
+          </div>
+        </div>
+        <div id="extracting-banner" class="cr-banner cr-banner-info" hidden>
+          <span class="cr-spinner" aria-hidden="true"></span>
+          <span>Extracting readable content…</span>
+        </div>
+        <div
+          id="extraction-notice-banner"
+          class="cr-banner cr-banner-info cr-banner-dismissible"
+          role="status"
+          hidden
+        >
+          <span id="extraction-notice-text" class="cr-banner-text"></span>
+          <button
+            id="btn-dismiss-notice"
+            type="button"
+            class="cr-btn cr-btn-sm cr-banner-dismiss"
+            aria-label="Dismiss notice"
+            title="Dismiss notice"
+          >
+            Dismiss
+          </button>
+        </div>
+        <div id="playback-error-banner" class="cr-banner cr-banner-error" role="alert" hidden>
+          <span id="playback-error-text"></span>
+        </div>
+      </section>
+
+      <!-- Inline File / Paste Panel -->
+      <section
+        id="paste-panel"
+        class="cr-drawer cr-paste-panel"
+        aria-label="Drop file or paste text"
+        hidden
+      >
+        <div class="cr-drawer-header">
+          <h2 class="cr-drawer-title">Drop File (.pdf, .md, .txt, .html) or Paste Text / Markdown</h2>
+          <button
+            id="btn-close-paste"
+            type="button"
+            class="cr-btn cr-btn-sm"
+            aria-label="Close paste panel"
+          >
+            Close
+          </button>
+        </div>
+
+        <div id="drop-zone" class="cr-dropzone" tabindex="0">
+          <p class="cr-dropzone-text">
+            Drag &amp; drop a <strong>.pdf</strong>, <strong>.md</strong>, <strong>.txt</strong>, or
+            <strong>.html</strong> file anywhere in this window, or choose a file:
+          </p>
+          <label class="cr-file-label">
+            <input
+              id="file-input"
+              type="file"
+              accept=".pdf,.txt,.md,.markdown,.html,.htm,.xhtml,application/pdf,text/plain,text/markdown,text/html"
+            />
+            <span class="cr-btn cr-btn-sm">Choose File…</span>
+          </label>
+        </div>
+
+        <div class="cr-paste-form">
+          <label class="cr-field-label" for="paste-title-input">Title (optional)</label>
+          <input
+            id="paste-title-input"
+            type="text"
+            class="cr-input"
+            placeholder="Optional document title"
+          />
+          <label class="cr-field-label" for="paste-textarea">Pasted Text or Markdown</label>
+          <textarea
+            id="paste-textarea"
+            class="cr-textarea"
+            rows="6"
+            placeholder="Paste article text, notes, or Markdown here…"
+          ></textarea>
+          <div class="cr-paste-actions">
+            <button id="btn-read-pasted" type="button" class="cr-btn cr-btn-primary">
+              Read Pasted Text
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Actionable Error Card -->
+      <section id="error-card" class="cr-error-card" role="alert" hidden>
+        <h2 id="error-title" class="cr-error-title"></h2>
+        <p id="error-body" class="cr-error-body"></p>
+        <p id="error-url" class="cr-error-url" hidden></p>
+        <div id="error-actions" class="cr-error-actions"></div>
+      </section>
+
+      <!-- Collapsible Settings Drawer -->
+      <aside
+        id="settings-drawer"
+        class="cr-drawer cr-settings-drawer"
+        aria-label="Reader settings"
+        hidden
+      >
+        <div class="cr-drawer-header">
+          <h2 class="cr-drawer-title">Settings (Saved Locally)</h2>
+          <button
+            id="btn-close-settings"
+            type="button"
+            class="cr-btn cr-btn-sm"
+            aria-label="Close settings"
+          >
+            Close
+          </button>
+        </div>
+
+        <div class="cr-settings-body">
+          <div class="cr-setting-group">
+            <div class="cr-setting-subheader">
+              <span class="cr-field-label">Per-Language Voice Overrides</span>
+              <div class="cr-setting-btn-group">
+                <button id="btn-test-voice" type="button" class="cr-btn cr-btn-sm">
+                  Test Voice
+                </button>
+                <button id="btn-refresh-voices" type="button" class="cr-btn cr-btn-sm">
+                  Refresh Voices
+                </button>
+              </div>
+            </div>
+
+            <div class="cr-voice-grid">
+              <select
+                id="voice-lang-select"
+                class="cr-select"
+                aria-label="Language for voice override"
+              ></select>
+              <select
+                id="voice-override-select"
+                class="cr-select"
+                aria-label="Voice for selected language"
+              ></select>
+            </div>
+
+            <div class="cr-secret-row">
+              <input
+                id="voice-custom-lang-input"
+                type="text"
+                class="cr-input"
+                placeholder="Custom BCP-47 tag (e.g. bn-IN, sw-KE)"
+                aria-label="Custom BCP-47 language tag"
+              />
+              <button id="btn-add-lang-tag" type="button" class="cr-btn cr-btn-sm">
+                Add Tag
+              </button>
+              <button id="btn-clear-lang-override" type="button" class="cr-btn cr-btn-sm">
+                Reset Lang
+              </button>
+            </div>
+
+            <ul id="voice-overrides-list" class="cr-overrides-list"></ul>
+          </div>
+
+          <div class="cr-setting-group">
+            <label class="cr-field-label" for="setting-theme">Theme</label>
+            <select id="setting-theme" class="cr-select">
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </div>
+
+          <label class="cr-checkbox-row">
+            <input id="setting-per-paragraph-lang" type="checkbox" />
+            <span>Per-paragraph language switching</span>
+          </label>
+
+          <label class="cr-checkbox-row">
+            <input id="setting-auto-scroll" type="checkbox" />
+            <span>Auto-scroll while reading</span>
+          </label>
+        </div>
+      </aside>
+
+      <!-- Workspace Body: Outline Sidebar/Drawer + Reader Viewport -->
+      <div class="cr-desktop-workspace">
+        <aside
+          id="outline-drawer"
+          class="cr-drawer cr-outline-drawer cr-desktop-outline"
+          aria-label="Document outline"
+          hidden
+        >
+          <div class="cr-drawer-header">
+            <h2 class="cr-drawer-title">Document Outline</h2>
+            <button
+              id="btn-close-outline"
+              type="button"
+              class="cr-btn cr-btn-sm"
+              aria-label="Close outline"
+            >
+              Close
+            </button>
+          </div>
+          <nav id="outline-list" class="cr-outline-list"></nav>
+        </aside>
+
+        <main id="reader-viewport" class="cr-reader-viewport" tabindex="0">
+          <div id="empty-state" class="cr-empty-state cr-desktop-empty">
+            <h1 class="cr-empty-title">Chrome Reader for macOS</h1>
+            <p class="cr-empty-desc">
+              Capture the active browser tab (Chrome, Safari, Arc, Brave, Edge), read copied
+              clipboard text/HTML, enter a URL, open or drop a <strong>.pdf</strong>,
+              <strong>.md</strong>, <strong>.txt</strong>, or <strong>.html</strong> file, or
+              paste text below.
+            </p>
+            <div class="cr-empty-actions">
+              <button id="btn-empty-capture" type="button" class="cr-btn cr-btn-primary">
+                Capture Active Browser
+              </button>
+              <button id="btn-empty-clipboard" type="button" class="cr-btn">
+                Read Clipboard
+              </button>
+              <button id="btn-empty-open" type="button" class="cr-btn">
+                Open File…
+              </button>
+              <button id="btn-empty-paste" type="button" class="cr-btn">
+                Paste Text / Markdown
+              </button>
+            </div>
+            <p class="cr-shortcut-hint">
+              Shortcuts: <code>Space</code> Play/Pause · <code>←</code>/<code>→</code> Sentence ·
+              <code>[</code>/<code>]</code> Paragraph · <code>↑</code>/<code>↓</code> Speed ·
+              <code>O</code> Outline · <code>T</code> Theme
+            </p>
+          </div>
+
+          <article id="document-container" class="cr-document cr-desktop-document" hidden>
+            <header id="doc-header" class="cr-doc-header">
+              <h1 id="doc-title" class="cr-doc-title"></h1>
+              <p id="doc-byline" class="cr-doc-byline" hidden></p>
+            </header>
+            <div id="reader-blocks" class="cr-reader-blocks"></div>
+          </article>
+
+          <button
+            id="btn-follow-reading"
+            type="button"
+            class="cr-follow-btn"
+            hidden
+          >
+            Follow Reading
+          </button>
+        </main>
+      </div>
+
+      <!-- Sticky Playback Footer -->
+      <footer id="player-footer" class="cr-footer cr-desktop-footer">
+        <div class="cr-progress-row">
+          <div
+            id="progress-bar-track"
+            class="cr-progress-track"
+            role="progressbar"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+            aria-label="Reading progress"
+          >
+            <div id="progress-bar-fill" class="cr-progress-fill"></div>
+          </div>
+        </div>
+
+        <div class="cr-meta-row">
+          <span id="chunk-counter" class="cr-meta-text">Chunk 0 / 0</span>
+          <span class="cr-meta-text">
+            <span id="time-elapsed">00:00</span> / <span id="time-remaining">00:00</span>
+          </span>
+        </div>
+
+        <div class="cr-transport-row">
+          <button
+            id="btn-prev-para"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Previous Paragraph ([)"
+            aria-label="Previous Paragraph"
+          >
+            ⏮
+          </button>
+          <button
+            id="btn-prev-sent"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Previous Sentence (← / J)"
+            aria-label="Previous Sentence"
+          >
+            ⏪
+          </button>
+          <button
+            id="btn-play-pause"
+            type="button"
+            class="cr-btn cr-btn-primary cr-btn-play"
+            title="Play or Pause (Space)"
+            aria-label="Play"
+          >
+            ▶ Play
+          </button>
+          <button
+            id="btn-stop"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Stop (Esc)"
+            aria-label="Stop"
+          >
+            ⏹
+          </button>
+          <button
+            id="btn-next-sent"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Next Sentence (→ / L)"
+            aria-label="Next Sentence"
+          >
+            ⏩
+          </button>
+          <button
+            id="btn-next-para"
+            type="button"
+            class="cr-btn cr-btn-transport"
+            title="Next Paragraph (])"
+            aria-label="Next Paragraph"
+          >
+            ⏭
+          </button>
+        </div>
+
+        <div class="cr-speed-row">
+          <button
+            id="btn-speed-down"
+            type="button"
+            class="cr-btn cr-btn-sm"
+            title="Decrease speed (-)"
+            aria-label="Decrease speed"
+          >
+            −
+          </button>
+          <input
+            id="speed-slider"
+            type="range"
+            class="cr-speed-slider"
+            min="0.75"
+            max="2.5"
+            step="0.05"
+            value="1"
+            aria-label="Playback speed"
+          />
+          <button
+            id="btn-speed-up"
+            type="button"
+            class="cr-btn cr-btn-sm"
+            title="Increase speed (+)"
+            aria-label="Increase speed"
+          >
+            +
+          </button>
+          <span id="speed-label" class="cr-speed-label">1.00x</span>
+        </div>
+
+        <div id="speed-presets" class="cr-speed-presets" role="group" aria-label="Speed presets">
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="0.8">0.8x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="1">1.0x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="1.1">1.1x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="1.25">1.25x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="1.5">1.5x</button>
+          <button type="button" class="cr-btn cr-speed-preset" data-speed="2">2.0x</button>
+        </div>
+      </footer>
+
+      <!-- Global Window File Drop Overlay -->
+      <div id="global-drop-overlay" class="cr-global-drop-overlay" hidden>
+        <div class="cr-global-drop-card">
+          <p class="cr-global-drop-title">Drop File to Read Aloud</p>
+          <p class="cr-global-drop-subtitle">Supports .pdf, .md, .txt, and .html</p>
+        </div>
+      </div>
+    </div>
+
+    <script defer src="desktop.js"></script>
+  </body>
+</html>
